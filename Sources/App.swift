@@ -60,34 +60,40 @@ final class ETHViewModel: ObservableObject {
     }
 
     func importAudio(from pickedURL: URL) {
+        statusText = "Đang xử lý: \(pickedURL.lastPathComponent)..."
         let hasAccess = pickedURL.startAccessingSecurityScopedResource()
         defer {
             if hasAccess { pickedURL.stopAccessingSecurityScopedResource() }
         }
+
         do {
-            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let dest = docs.appendingPathComponent(pickedURL.lastPathComponent)
-            if FileManager.default.fileExists(atPath: dest.path) {
-                try FileManager.default.removeItem(at: dest)
+            let fm = FileManager.default
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let safeName = pickedURL.lastPathComponent.isEmpty ? "audio_input.mp3" : pickedURL.lastPathComponent
+            let dest = docs.appendingPathComponent(safeName)
+
+            if fm.fileExists(atPath: dest.path) {
+                try fm.removeItem(at: dest)
             }
-            try FileManager.default.copyItem(at: pickedURL, to: dest)
+            try fm.copyItem(at: pickedURL, to: dest)
 
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
+            try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
 
             player?.stop()
             let newPlayer = try AVAudioPlayer(contentsOf: dest)
             newPlayer.prepareToPlay()
-            player = newPlayer
-            duration = max(0.1, newPlayer.duration)
-            progress = 0
-            isPlaying = false
-            trackTitle = dest.deletingPathExtension().lastPathComponent
-            statusText = "Đã nạp: \(dest.lastPathComponent)"
+
+            self.player = newPlayer
+            self.duration = max(0.1, newPlayer.duration)
+            self.progress = 0.0
+            self.isPlaying = false
+            self.trackTitle = dest.deletingPathExtension().lastPathComponent
+            self.statusText = "Đã nạp: \(dest.lastPathComponent) (\(Int(newPlayer.duration))s)"
             extractWaveform(from: dest)
         } catch {
-            statusText = "Lỗi mở file: \(error.localizedDescription)"
+            self.statusText = "Lỗi nạp file: \(error.localizedDescription)"
         }
     }
 
@@ -96,7 +102,6 @@ final class ETHViewModel: ObservableObject {
             do {
                 let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
                 let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-                // Bỏ qua trích xuất PCM sâu nếu file quá lớn (> 80MB) để tránh tốn RAM/đứng UI
                 guard fileSize > 100, fileSize < 80_000_000 else {
                     await MainActor.run {
                         self.statusText = "Đã nạp nhạc (bỏ qua phân tích sóng do file lớn hoặc không hợp lệ)."
@@ -147,7 +152,7 @@ final class ETHViewModel: ObservableObject {
 
     func togglePlay() {
         guard let player else {
-            statusText = "Hãy chọn file nhạc trước khi phát."
+            statusText = "Chưa có file nhạc được nạp."
             return
         }
         if player.isPlaying {
@@ -155,355 +160,21 @@ final class ETHViewModel: ObservableObject {
             isPlaying = false
             stopTimer()
         } else {
-            player.play()
-            isPlaying = true
-            startTimer()
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+            }
+            if player.play() {
+                isPlaying = true
+                startTimer()
+                statusText = "Đang phát: \(trackTitle)"
+            } else {
+                statusText = "Không thể phát file âm thanh này."
+            }
         }
     }
 
     func seek(to normalized: Double) {
         guard let player else { return }
         let clamped = min(1.0, max(0.0, normalized))
-        player.currentTime = clamped * player.duration
-        progress = clamped
-    }
-
-    private func startTimer() {
-        stopTimer()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, let p = self.player else { return }
-                if p.duration > 0 {
-                    self.progress = p.currentTime / p.duration
-                }
-                if !p.isPlaying {
-                    self.isPlaying = false
-                    self.stopTimer()
-                }
-            }
-        }
-    }
-
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
-    }
-}
-
-struct ETHChordView: View {
-    @StateObject private var vm = ETHViewModel()
-    @State private var showPicker = false
-
-    private let bgDark = Color(red: 0.07, green: 0.075, blue: 0.09)
-    private let cardDark = Color(red: 0.11, green: 0.12, blue: 0.14)
-    private let chordBrown = Color(red: 0.22, green: 0.13, blue: 0.09)
-    private let accentOrange = Color(red: 0.96, green: 0.56, blue: 0.20)
-    private let waveGreen = Color(red: 0.12, green: 0.55, blue: 0.42)
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 8)
-
-    var body: some View {
-        ZStack {
-            bgDark.ignoresSafeArea()
-
-            VStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    Text("ETH")
-                        .font(.system(size: 20, weight: .black, design: .rounded))
-                        .foregroundColor(.white)
-                        .overlay(
-                            LinearGradient(colors: [.white, accentOrange], startPoint: .leading, endPoint: .trailing)
-                                .mask(Text("ETH").font(.system(size: 20, weight: .black, design: .rounded)))
-                        )
-
-                    Button {
-                        showPicker = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "music.note")
-                                .foregroundColor(accentOrange)
-                            Text(vm.trackTitle)
-                                .font(.caption.bold())
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(cardDark)
-                        .cornerRadius(6)
-                    }
-
-                    Spacer()
-
-                    HStack(spacing: 4) {
-                        Text("TEMPO")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(.gray)
-                        Button("-") { vm.tempo = max(40, vm.tempo - 1) }
-                            .foregroundColor(.white)
-                        Text("\(vm.tempo)")
-                            .font(.caption.bold())
-                            .foregroundColor(.white)
-                        Button("+") { vm.tempo = min(240, vm.tempo + 1) }
-                            .foregroundColor(.white)
-                    }
-
-                    HStack(spacing: 4) {
-                        Text("TONE")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(.gray)
-                        Text(vm.tone)
-                            .font(.caption.bold())
-                            .foregroundColor(accentOrange)
-                    }
-
-                    Button {
-                        vm.togglePlay()
-                    } label: {
-                        Image(systemName: vm.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundColor(accentOrange)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-
-                HStack(spacing: 12) {
-                    tabChip("Hợp âm", icon: "music.quarternote.3")
-                    tabChip("Melody", icon: "waveform.path.ecg")
-                    Spacer()
-                    Label("Cài đặt", systemImage: "slider.horizontal.3")
-                        .font(.caption2)
-                        .foregroundColor(.gray)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(cardDark)
-                        .cornerRadius(5)
-                }
-                .padding(.horizontal, 10)
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        cardDark
-                        HStack(alignment: .center, spacing: 2) {
-                            ForEach(vm.waveformSamples.indices, id: \.self) { i in
-                                let pct = Double(i) / Double(max(1, vm.waveformSamples.count))
-                                RoundedRectangle(cornerRadius: 1)
-                                    .fill(pct < 0.08 || pct > 0.9 ? waveGreen : accentOrange.opacity(0.75))
-                                    .frame(height: max(4, vm.waveformSamples[i] * (geo.size.height - 20)))
-                            }
-                        }
-                        .padding(.horizontal, 6)
-
-                        HStack {
-                            Text("Intro")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.green)
-                            Spacer().frame(width: 24)
-                            Text("Vocal")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(accentOrange)
-                            Spacer()
-                            Text("Outro")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.green)
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 4)
-
-                        Rectangle()
-                            .fill(Color.white)
-                            .frame(width: 2)
-                            .offset(x: CGFloat(vm.progress) * max(0, geo.size.width - 2))
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                vm.seek(to: Double(value.location.x / max(1, geo.size.width)))
-                            }
-                    )
-                }
-                .frame(height: 68)
-                .padding(.horizontal, 10)
-
-                GeometryReader { geo in
-                    ZStack(alignment: .topLeading) {
-                        cardDark
-                        Path { path in
-                            guard !vm.melodyPoints.isEmpty else { return }
-                            let stepX = geo.size.width / CGFloat(max(1, vm.melodyPoints.count - 1))
-                            for (idx, val) in vm.melodyPoints.enumerated() {
-                                let x = CGFloat(idx) * stepX
-                                let y = geo.size.height * (1 - val * 0.75) - 6
-                                if idx == 0 {
-                                    path.move(to: CGPoint(x: x, y: y))
-                                } else {
-                                    path.addLine(to: CGPoint(x: x, y: y))
-                                }
-                            }
-                        }
-                        .stroke(accentOrange.opacity(0.85), lineWidth: 1.5)
-
-                        Text("Vocal Melody")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(.gray)
-                            .padding(6)
-
-                        Rectangle()
-                            .fill(Color.white.opacity(0.8))
-                            .frame(width: 1.5)
-                            .offset(x: CGFloat(vm.progress) * max(0, geo.size.width - 2))
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .frame(height: 52)
-                .padding(.horizontal, 10)
-
-                HStack(spacing: 6) {
-                    ForEach(["Piano", "Guitar", "Bass tay trái"], id: \.self) { style in
-                        Button(style) { vm.chordStyle = style }
-                            .font(.system(size: 10, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(vm.chordStyle == style ? Color.white.opacity(0.18) : cardDark)
-                            .foregroundColor(vm.chordStyle == style ? .white : .gray)
-                            .cornerRadius(5)
-                    }
-
-                    Divider().frame(height: 16).background(Color.gray.opacity(0.4))
-
-                    ForEach(["Bài gốc", "Vocal", "Instrumental"], id: \.self) { mode in
-                        Button(mode) { vm.audioMode = mode }
-                            .font(.system(size: 10, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(vm.audioMode == mode ? Color.white.opacity(0.18) : cardDark)
-                            .foregroundColor(vm.audioMode == mode ? .white : .gray)
-                            .cornerRadius(5)
-                    }
-
-                    Spacer()
-
-                    Button("Kéo Vocal Melody") {
-                        vm.statusText = "Đã chọn chế độ kéo Vocal Melody"
-                    }
-                    .font(.system(size: 10, weight: .semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(cardDark)
-                    .foregroundColor(.white)
-                    .cornerRadius(5)
-
-                    Button("Kéo hợp âm cả bài") {
-                        vm.statusText = "Đã chọn chế độ kéo hợp âm cả bài"
-                    }
-                    .font(.system(size: 10, weight: .bold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(accentOrange)
-                    .foregroundColor(.black)
-                    .cornerRadius(5)
-                }
-                .padding(.horizontal, 10)
-
-                HStack {
-                    Text("| Vocal  (0:09 - 4:31)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(accentOrange)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        ForEach(["Audio", "Melody", "Hợp âm"], id: \.self) { item in
-                            Button(item) {
-                                vm.sectionViewMode = item
-                                vm.statusText = "Đang xem: \(item) (phần Vocal đã tách)"
-                            }
-                            .font(.system(size: 10, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(vm.sectionViewMode == item ? Color.red.opacity(0.25) : cardDark)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4)
-                                    .stroke(vm.sectionViewMode == item ? Color.red : Color.clear, lineWidth: 1)
-                            )
-                            .foregroundColor(.white)
-                            .cornerRadius(4)
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 6) {
-                        ForEach(vm.chords.indices, id: \.self) { idx in
-                            let item = vm.chords[idx]
-                            let isActive = idx == vm.activeChordIndex
-                            ZStack(alignment: .topLeading) {
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(isActive ? accentOrange : chordBrown)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .stroke(isActive ? Color.white.opacity(0.6) : accentOrange.opacity(0.22), lineWidth: 1)
-                                    )
-                                Text("\(item.bar)")
-                                    .font(.system(size: 8))
-                                    .foregroundColor(isActive ? .black.opacity(0.7) : .gray)
-                                    .padding(4)
-                                Text(item.name)
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(isActive ? .black : .white)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
-                            .frame(height: 44)
-                            .onTapGesture {
-                                let pct = Double(idx) / Double(max(1, vm.chords.count))
-                                vm.seek(to: pct)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                }
-
-                Text(vm.statusText)
-                    .font(.system(size: 10))
-                    .foregroundColor(.gray)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 4)
-            }
-        }
-        .preferredColorScheme(.dark)
-        .fileImporter(
-            isPresented: $showPicker,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    vm.importAudio(from: url)
-                } else {
-                    vm.statusText = "Không nhận được đường dẫn file."
-                }
-            case .failure(let error):
-                vm.statusText = "Lỗi chọn file: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func tabChip(_ title: String, icon: String) -> some View {
-        Button {
-            vm.mainTab = title
-        } label: {
-            Label(title, systemImage: icon)
-                .font(.caption.bold())
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(vm.mainTab == title ? cardDark : Color.clear)
-                .foregroundColor(vm.mainTab == title ? accentOrange : .gray)
-                .cornerRadius(6)
-        }
-    }
-}
+        player
