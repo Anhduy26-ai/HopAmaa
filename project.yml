@@ -1,0 +1,26 @@
+name: HopAm
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  HopAm:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.HopAm
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "5.9"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: ETH Chord
+        UILaunchScreen: {}
+        UISupportsDocumentBrowser: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSDocumentsFolderUsageDescription: Cần truy cập tệp nhạc để phân tích hợp âm và giai điệu.
+        NSMicrophoneUsageDescription: Cần truy cập âm thanh để xử lý tín hiệu nhạc.
