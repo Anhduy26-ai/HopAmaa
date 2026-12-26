@@ -92,18 +92,33 @@ final class ETHViewModel: ObservableObject {
     }
 
     private func extractWaveform(from url: URL) {
-        Task.detached(priority: .userInitiated) {
-            guard let file = try? AVAudioFile(forReading: url),
-                  let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                             sampleRate: file.fileFormat.sampleRate,
+        Task.detached(priority: .utility) {
+            do {
+                let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+                let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                // Bỏ qua trích xuất PCM sâu nếu file quá lớn (> 80MB) để tránh tốn RAM/đứng UI
+                guard fileSize > 100, fileSize < 80_000_000 else {
+                    await MainActor.run {
+                        self.statusText = "Đã nạp nhạc (bỏ qua phân tích sóng do file lớn hoặc không hợp lệ)."
+                    }
+                    return
+                }
+
+                let file = try AVAudioFile(forReading: url)
+                let sampleRate = file.fileFormat.sampleRate > 0 ? file.fileFormat.sampleRate : 44100
+                guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                             sampleRate: sampleRate,
                                              channels: 1,
                                              interleaved: false) else { return }
-            let totalFrames = AVAudioFrameCount(min(file.length, 48000 * 60))
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: totalFrames) else { return }
-            do {
-                try file.read(into: buffer, frameCount: totalFrames)
+                let maxFrames = AVAudioFrameCount(min(file.length, Int64(sampleRate) * 45))
+                guard maxFrames > 0,
+                      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: maxFrames) else { return }
+
+                try file.read(into: buffer, frameCount: maxFrames)
                 guard let channelData = buffer.floatChannelData?[0] else { return }
                 let count = Int(buffer.frameLength)
+                guard count > 0 else { return }
+
                 let bins = 120
                 let step = max(1, count / bins)
                 var samples: [CGFloat] = []
@@ -117,12 +132,15 @@ final class ETHViewModel: ObservableObject {
                             if val > peak { peak = val }
                         }
                     }
-                    samples.append(CGFloat(min(1.0, peak * 1.35)))
+                    samples.append(CGFloat(min(1.0, max(0.08, peak * 1.35))))
                 }
                 await MainActor.run {
                     self.waveformSamples = samples
                 }
             } catch {
+                await MainActor.run {
+                    self.statusText = "Đã nạp nhạc, nhưng không đọc được dạng sóng: \(error.localizedDescription)"
+                }
             }
         }
     }
@@ -459,16 +477,18 @@ struct ETHChordView: View {
         .preferredColorScheme(.dark)
         .fileImporter(
             isPresented: $showPicker,
-            allowedContentTypes: [.audio, .mp3, .wav, .aiff],
+            allowedContentTypes: [.audio],
             allowsMultipleSelection: false
         ) { result in
             switch result {
             case .success(let urls):
                 if let url = urls.first {
                     vm.importAudio(from: url)
+                } else {
+                    vm.statusText = "Không nhận được đường dẫn file."
                 }
             case .failure(let error):
-                vm.statusText = "Không chọn được file: \(error.localizedDescription)"
+                vm.statusText = "Lỗi chọn file: \(error.localizedDescription)"
             }
         }
     }
